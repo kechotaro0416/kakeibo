@@ -114,6 +114,16 @@
   .mood-meter-head strong { color:#fff; font-size:11px; }
   .mood-track { height:6px; margin-top:6px; border-radius:999px; overflow:hidden; background:rgba(255,255,255,.17); }
   .mood-track span { display:block; width:0; height:100%; border-radius:inherit; background:linear-gradient(90deg,#fff3a8,#fff); box-shadow:0 0 8px rgba(255,255,255,.45); transition:width .45s ease; }
+  .hero-play { margin-top:8px; color:#fff; font-size:13px; font-weight:700; line-height:1.5; position:relative; z-index:1; }
+  .hero-play small { display:block; font-size:11px; font-weight:600; opacity:.85; }
+  .living-categories { display:flex; flex-wrap:wrap; gap:8px 14px; margin-bottom:6px; }
+  .living-categories label { display:flex; align-items:center; gap:6px; margin:0; font-size:14px; }
+  .living-categories input { width:auto; margin:0; }
+  .rec-match { padding:9px 0; border-top:1px solid var(--line); font-size:13px; line-height:1.6; }
+  .rec-match:first-child { border-top:0; }
+  .rec-match-actions { display:flex; gap:8px; margin-top:7px; }
+  .forecast-row.sum { border-top:2px solid var(--line); font-size:14px; }
+  .forecast-row.sum span:first-child { color:var(--text); font-weight:700; }
   .hero-meta { display:flex; gap:8px; margin-top:14px; }
   .hero-meta > div { flex:1; background:rgba(255,255,255,.13); border-radius:10px; padding:8px 10px; }
   .hero-meta .label { color:rgba(255,255,255,.72); font-size:11px; }
@@ -568,6 +578,7 @@
         <h2>今後、使って大丈夫</h2>
         <div class="hero-value" id="free-money-value">—</div>
         <div class="hero-note" id="free-money-note">残高を入れると、のこりんが使える額を予報します</div>
+        <div class="hero-play" id="hero-play" style="display:none"></div>
         <div class="hero-cheer" id="hero-cheer">残高を教えてくれたら、一緒に考えるよ</div>
       </div>
       <div class="mood-meter">
@@ -583,6 +594,10 @@
     <div class="quick-actions">
       <button class="primary" onclick="showView('entry'); focusAmount()">＋ 今日の出費を記録</button>
       <button onclick="showView('recurring')">予定をみる</button>
+    </div>
+    <div class="card" id="rec-match-card" style="display:none">
+      <h2>これは固定費の支払い？</h2>
+      <div id="rec-match-list"></div>
     </div>
     <div class="card" id="quick-entry-card" style="display:none">
       <h2>いつもの記帳</h2>
@@ -937,6 +952,17 @@
         <div><select id="new-settlement-day">${''}</select></div>
         <div><button class="btn-sub" style="width:100%;padding:11px 0" onclick="addSettlementDay()">区切り日を追加</button></div>
       </div>
+    </div>
+    <div class="card" id="living-settings-card">
+      <h2>ふだんの生活費</h2>
+      <p style="font-size:13px;color:var(--muted);line-height:1.7">
+        「自由に遊べるお金」を出す時に差し引く額です。選んだカテゴリの直近90日の平均から見積もります。
+      </p>
+      <div id="living-categories" class="living-categories"></div>
+      <label for="living-monthly">月額を自分で決める（空欄なら自動）</label>
+      <input type="number" inputmode="numeric" min="0" id="living-monthly" placeholder="例：40000">
+      <button class="btn-sub" style="width:100%;padding:11px 0;margin-top:12px" onclick="saveLivingSettings()">生活費を保存</button>
+      <div class="empty" id="living-note" style="padding:9px 0 0"></div>
     </div>
     <div class="card" id="cloud-card">
       <h2>クラウド同期</h2>
@@ -1884,6 +1910,7 @@ function renderHome() {
   const expense = txs.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   renderStarterGuide();
   renderHero(expense);
+  renderRecMatchCard();
   renderQuickEntries();
   renderHomeAlerts();
   renderBalances();
@@ -1992,6 +2019,7 @@ function renderHero(expense) {
   const ids = new Set(rows.filter(m => m.type === 'cash' || m.type === 'bank').map(m => m.id));
   const recordCount = new Set(txInViewMonth().map(t => t.splitId || t.id)).size;
   $('nokorin-log-count').textContent = `この月${recordCount}回記帳`;
+  $('hero-play').style.display = 'none';
   if (!ids.size) {
     $('free-money-value').textContent = '—';
     $('free-money-note').textContent = '残高を入れると、のこりんが使える額を予報します';
@@ -2006,36 +2034,51 @@ function renderHero(expense) {
     const daysLeft = Math.max(1, Math.round((new Date(free.horizon + 'T00:00:00') - new Date(todayStr() + 'T00:00:00')) / 86400000));
     const daily = free.free > 0 ? Math.floor(free.free / daysLeft) : 0;
     $('free-money-value').textContent = `${free.free < 0 ? '−' : ''}${yen(Math.abs(free.free))}`;
-    $('free-money-note').textContent = `${fmtMD(free.horizon)}まで、つかってOKの目安`;
+    $('free-money-note').textContent = `${fmtMD(free.horizon)}まで、支払いに困らない額`;
     $('daily-budget-value').textContent = free.free >= 0 ? yen(daily) : '¥0';
     applyNokorinMood(nokorinMoodFor(free.free, daily));
-    renderForecastBreakdown(rows, ids, free, daysLeft);
+    const living = livingCostFor(daysLeft);
+    renderHeroPlay(free.free, living);
+    renderForecastBreakdown(ids, free, living);
   }
   $('hero-expense-value').textContent = yen(expense);
   const plans = upcomingPayments(90).filter(i => i.date >= todayStr()).sort((a,b) => a.date.localeCompare(b.date));
   $('next-plan-value').textContent = plans.length ? `${fmtMD(plans[0].date)} ${yen(plans[0].amount)}` : '予定なし';
 }
 
-function renderForecastBreakdown(rows, ids, free, daysLeft) {
-  const current = rows.filter(m => ids.has(m.id)).reduce((sum, m) => sum + Number(balanceOf(m.id) || 0), 0);
-  const items = upcomingPayments(daysLeft).filter(i => i.date > todayStr() && i.date <= free.horizon);
-  let income = 0, expense = 0;
-  for (const item of items) {
-    const fromCore = ids.has(item.methodId);
-    const toCore = ids.has(item.toId);
-    if (item.toId) {
-      if (fromCore && !toCore) expense += item.amount;
-      if (!fromCore && toCore) income += item.amount;
-    } else if (fromCore && item.flow === 'in') income += item.amount;
-    else if (fromCore) expense += item.amount;
+const minusYen = n => `${n < 0 ? '−' : ''}${yen(Math.abs(n))}`;
+
+function renderHeroPlay(free, living) {
+  const box = $('hero-play');
+  if (living === null || free <= 0) return;
+  const play = free - living;
+  box.style.display = '';
+  box.innerHTML = play >= 0
+    ? `うち自由に遊べるお金 ${yen(play)}<small>ふだんの生活費 約${yen(living)}を除いた額</small>`
+    : `自由に遊べるお金 ¥0<small>ふだんの生活費 約${yen(living)}に ${yen(-play)} 足りない見込み</small>`;
+}
+
+function renderForecastBreakdown(ids, free, living) {
+  const row = (label, amount, cls = '') => `<div class="forecast-row ${cls}"><span>${label}</span><strong>${amount}</strong></div>`;
+  const minus = n => `<span style="color:var(--expense)">−${yen(n)}</span>`;
+  const assumed = [...ids].flatMap(id => assumedPaymentsFor(id)).sort((a, b) => a.date.localeCompare(b.date));
+  const current = [...ids].reduce((sum, id) => sum + balanceOf(id), 0);
+  const recorded = current + assumed.reduce((sum, o) => sum + o.amount, 0);
+  let html = row('現金・銀行の残高（記帳どおり）', minusYen(recorded));
+  for (const o of assumed) html += row(`${fmtMD(o.date)} ${esc(o.name)}（支払い済み扱い）`, minus(o.amount));
+  for (const s of free.steps) html += row(`${fmtMD(s.date)} ${esc(s.name)}`,
+    s.delta < 0 ? minus(-s.delta) : `<span style="color:var(--income)">+${yen(s.delta)}</span>`);
+  for (const c of free.cards) html += row(`${esc(c.name)} 利用済み（${fmtMD(c.payDate)}引き落とし）`, minus(c.amount));
+  html += row('支払いに困らない額', minusYen(free.free), 'sum');
+  if (living !== null) {
+    html += row(`${fmtMD(free.horizon)}までのふだんの生活費`, minus(living));
+    html += row('自由に遊べるお金', minusYen(free.free - living), 'sum');
   }
   $('forecast-detail-card').style.display = '';
-  $('forecast-breakdown').innerHTML = `
-    <div class="forecast-row"><span>いまの現金・銀行残高</span><strong>${current < 0 ? '−' : ''}${yen(Math.abs(current))}</strong></div>
-    <div class="forecast-row"><span>${fmtMD(free.horizon)}までの予定収入</span><strong style="color:var(--income)">+${yen(income)}</strong></div>
-    <div class="forecast-row"><span>${fmtMD(free.horizon)}までの予定支出</span><strong style="color:var(--expense)">−${yen(expense)}</strong></div>
-    <div class="forecast-row"><span>期間中に一番少なくなる残高</span><strong>${free.free < 0 ? '−' : ''}${yen(Math.abs(free.free))}</strong></div>
-    <div class="empty" style="padding:8px 0 0">登録済みの固定費・定期収入と、未記帳のクレカ固定費も含む見込みです。予定外の支出は含まれません。</div>`;
+  $('forecast-breakdown').innerHTML = html + `
+    <div class="empty" style="padding:8px 0 0">${free.minAt
+      ? `${fmtMD(free.minAt.date)}「${esc(free.minAt.name)}」の後が一番少なくなるので、そこまでの入出金で計算しています。`
+      : `${fmtMD(free.horizon)}まで、今の残高を下回る予定はありません。`}給料などの収入は、入る日までは使える額に足しません。${living === null ? '<br>記帳が2週間分たまると、ふだんの生活費も見積もります。' : ''}</div>`;
 }
 
 function renderQuickEntries() {
@@ -2121,7 +2164,8 @@ function dueItemsForViewMonth() {
     const dueDate = recDueDate(r, view.y, view.m);
     const amount = recAmountFor(r, view.y, view.m);
     const rec = recordedTxFor(r, monthPrefix());
-    let status = rec ? 'done' : (dueDate < today ? 'overdue' : 'upcoming');
+    const assumed = !rec && dueDate < today && r.kind !== 'income' && dueDate >= recAssumeFrom(r);
+    let status = rec ? 'done' : assumed ? 'assumed' : (dueDate < today ? 'overdue' : 'upcoming');
     items.push({ r, dueDate, amount, status, recordedAmount: rec ? rec.amount : null,
                  autoLinked: !!(rec && rec.recurringId !== r.id) });
   }
@@ -2132,7 +2176,7 @@ function dueItemsForViewMonth() {
 function renderDueList() {
   const items = dueItemsForViewMonth();
   const overdue = items.filter(i => i.status === 'overdue');
-  const pending = items.filter(i => i.status !== 'done');
+  const pending = items.filter(i => i.status !== 'done' && i.status !== 'assumed');
   const badge = $('due-badge');
   badge.textContent = overdue.length ? `要確認 ${overdue.length}` : pending.length ? `${pending.length}件` : '';
   badge.className = `count-badge${overdue.length ? ' warn' : ''}`;
@@ -2143,7 +2187,7 @@ function renderDueList() {
     $('due-list').innerHTML = '<div class="empty">この月に支払い予定の固定費はありません。<br>「予定」タブからサブスクや光熱費を登録できます。</div>';
     return;
   }
-  const chip = { done:'<span class="chip done">記帳済み ✓</span>', overdue:'<span class="chip overdue">未記帳！</span>', upcoming:'<span class="chip upcoming">予定</span>' };
+  const chip = { assumed:'<span class="chip done">支払い済み扱い</span>', done:'<span class="chip done">記帳済み ✓</span>', overdue:'<span class="chip overdue">未記帳！</span>', upcoming:'<span class="chip upcoming">予定</span>' };
   const ym = `${view.y}-${pad2(view.m)}`;
   $('due-list').innerHTML = items.map(i => `
     <div class="due-item" ${i.status !== 'done' ? `onclick="editOccurrence('${i.r.id}','${ym}','${fmtMD(i.dueDate)}')" style="cursor:pointer"` : ''}>
@@ -2228,36 +2272,159 @@ function recAmountFor(r, y, m) {
    支払い方法・メモ・金額から照合する。これをしないと同じ支払いが
    「残高から引かれた分」と「これから出ていく予定」で二重に数えられてしまう。 */
 let _recMatchCache = new Map();   // render() のたびに作り直す（下の render で clear）
+
+// その日付の記帳が、固定費 r の「何月分」にあたるか。
+// 土日祝の調整で支払日が前後の月へずれる時（1日→前月末、月末→翌月頭）だけ、暦の月と変わる
+function recOccurrenceYm(r, dateStr) {
+  const ym = dateStr.slice(0, 7);
+  if (r.holidayRule !== 'prev' && r.holidayRule !== 'next') return ym;
+  const hits = [];
+  for (const off of [-1, 0, 1]) {
+    const c = ymAdd(ym, off);
+    const m = Number(c.slice(5, 7));
+    if (r.cycle === 'yearly' && r.month !== m) continue;
+    const due = recDueDate(r, Number(c.slice(0, 4)), m);
+    if (due.slice(0, 7) === ym) hits.push({ c, gap: Math.abs(dateDistance(due, dateStr)) });
+  }
+  if (!hits.length) return ym;
+  return hits.sort((x, y) => x.gap - y.gap)[0].c;
+}
+
+// 固定費 r の ym 月分の記帳かもしれない、紐づけのない記帳
+function recCandidates(r, ym, used) {
+  const wantType = r.kind === 'income' ? 'income' : 'expense';
+  return S.transactions.filter(t => t.type === wantType && t.methodId === r.methodId && !t.recurringId &&
+    !used.has(t.id) && !(t.notRecurringIds || []).includes(r.id) && recOccurrenceYm(r, t.date) === ym);
+}
+function isOnlyRecInCategory(r) {
+  return S.recurring.filter(x => x.active && x.category === r.category && x.methodId === r.methodId).length === 1;
+}
+
 function recordedMap(ym) {
   if (_recMatchCache.has(ym)) return _recMatchCache.get(ym);
   const map = new Map();
   const used = new Set();
-  const monthTx = S.transactions.filter(t => t.date.startsWith(ym) && t.type !== 'transfer');
   // 1) recurringId で明示的に紐づいているものを最優先
   for (const r of S.recurring) {
-    const linked = monthTx.find(t => t.recurringId === r.id && !used.has(t.id));
+    const linked = S.transactions.find(t => t.recurringId === r.id && t.type !== 'transfer' &&
+      !used.has(t.id) && recOccurrenceYm(r, t.date) === ym);
     if (linked) { map.set(r.id, linked); used.add(linked.id); }
   }
   // 2) 紐づけのない記帳を照合（同じ支払い方法であることが前提）
   const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
   for (const r of S.recurring) {
     if (map.has(r.id)) continue;
-    const wantType = r.kind === 'income' ? 'income' : 'expense';
     const expected = recAmountFor(r, y, m);
-    const cands = monthTx.filter(t => !used.has(t.id) && !t.recurringId &&
-      t.type === wantType && t.methodId === r.methodId);
-    // 同じカテゴリの固定費が複数ある場合、カテゴリだけの照合は使わない
-    const sameCatRecs = S.recurring.filter(x => x.active && x.category === r.category && x.methodId === r.methodId).length;
+    const cands = recCandidates(r, ym, used);
     const sameCatTx = cands.filter(t => t.category === r.category);
+    // カテゴリだけの一致で決めてよいのは、候補が1件で金額も近い時（光熱費の変動ぶん±30%）だけ。
+    // 離れている時は unsureRecMatches() が本人に確認する。収入は額の変動が大きいので金額を問わない
+    const lone = isOnlyRecInCategory(r) && sameCatTx.length === 1 ? sameCatTx[0] : null;
     const hit = cands.find(t => (t.memo || '').includes(r.name))
-      || cands.find(t => t.amount === expected && t.category === r.category)
-      || (sameCatRecs === 1 && sameCatTx.length === 1 ? sameCatTx[0] : null);
+      || sameCatTx.find(t => t.amount === expected)
+      || (lone && (r.kind === 'income' || Math.abs(lone.amount - expected) <= expected * 0.3) ? lone : null);
     if (hit) { map.set(r.id, hit); used.add(hit.id); }
   }
   _recMatchCache.set(ym, map);
   return map;
 }
 function recordedTxFor(r, ym) { return recordedMap(ym).get(r.id) || null; }
+
+/* ---------- 期日を過ぎた未記帳の固定費 ----------
+   固定費は確実に出ていくものなので、期日を過ぎたら登録額どおり払った前提で残高から引く。
+   あとから記帳すれば、その実績に置き換わる（両方は引かない）。 */
+// いつの分から「払った前提」にするか。登録・再開した日より前の分までさかのぼらない
+function recAssumeFrom(r) {
+  if (r.assumeFrom) return r.assumeFrom;
+  const ms = parseInt(String(r.id).slice(0, 8), 36);          // uid() の先頭は登録日時
+  if (ms > Date.UTC(2024, 0, 1) && ms <= Date.now()) {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+  return todayStr().slice(0, 8) + '01';
+}
+// afterStr より後〜昨日までに期日が来た、未記帳の固定費。
+// 今日が期日の分は upcomingPayments() が予定として数えるので、ここには入れない
+function assumedOccurrences(r, afterStr) {
+  const out = [];
+  if (!r.active || r.kind === 'income') return out;
+  const today = todayStr(), from = recAssumeFrom(r);
+  const last = ymAdd(today.slice(0, 7), 1);                   // 翌月1日分が前倒しで今月末になることがある
+  const begin = from > afterStr ? from : afterStr;
+  for (let ym = ymAdd(begin.slice(0, 7), -1); ym <= last; ym = ymAdd(ym, 1)) {
+    const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
+    if (r.cycle === 'yearly' && r.month !== m) continue;
+    const due = recDueDate(r, y, m);
+    if (due <= afterStr || due < from || due >= today || recordedTxFor(r, ym)) continue;
+    out.push({ r, ym, date: due, name: r.name, amount: recAmountFor(r, y, m), methodId: r.methodId });
+  }
+  return out;
+}
+// その口座の残高から「払った前提」で引いている固定費の一覧
+function assumedPaymentsFor(methodId) {
+  const a = S.balances[methodId];
+  return a ? S.recurring.filter(r => r.methodId === methodId).flatMap(r => assumedOccurrences(r, a.date)) : [];
+}
+// 金額や支払日の変更・停止・削除の前に、払った前提で引いてきた過去分を実際の記帳にして残す。
+// これをしないと、過去に引いた額が今の設定で計算し直されて残高が動いてしまう
+function settleAssumed(r) {
+  const method = S.paymentMethods.find(m => m.id === r.methodId);
+  let after;
+  if (method && method.type === 'credit') {
+    if (!method.billing) return 0;
+    const snap = S.balances[method.billing.debitMethodId || debitMethodId()];
+    if (!snap) return 0;
+    after = addDaysStr(snap.date, -100);                      // 残高設定後に引き落とされる利用期間を覆う
+  } else {
+    if (!S.balances[r.methodId]) return 0;
+    after = S.balances[r.methodId].date;
+  }
+  const list = assumedOccurrences(r, after);
+  for (const o of list) S.transactions.push({
+    id: uid(), type: 'expense', date: o.date, amount: o.amount, methodId: r.methodId, category: r.category,
+    memo: r.name, createdAt: Date.now(), dayOrder: nextDayOrder(o.date), recurringId: r.id,
+  });
+  _recMatchCache.clear();
+  return list.length;
+}
+
+// 固定費の支払いかもしれないが、金額が離れていて決めきれない記帳
+function unsureRecMatches() {
+  const out = [];
+  const thisYm = todayStr().slice(0, 7);
+  for (const r of S.recurring) {
+    if (!r.active || r.kind === 'income' || !isOnlyRecInCategory(r)) continue;
+    for (const ym of [ymAdd(thisYm, -1), thisYm]) {
+      const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
+      if (r.cycle === 'yearly' && r.month !== m) continue;
+      if (recDueDate(r, y, m) < recAssumeFrom(r) || recordedTxFor(r, ym)) continue;
+      const used = new Set([...recordedMap(ym).values()].map(t => t.id));
+      const cands = recCandidates(r, ym, used).filter(t => t.category === r.category);
+      if (cands.length === 1) out.push({ r, ym, tx: cands[0], expected: recAmountFor(r, y, m) });
+    }
+  }
+  return out;
+}
+function answerRecMatch(recId, txId, yes) {
+  const t = S.transactions.find(x => x.id === txId);
+  if (!t) return;
+  if (yes) t.recurringId = recId;
+  else t.notRecurringIds = [...new Set([...(t.notRecurringIds || []), recId])];
+  persist(); render();
+  toast(yes ? '固定費の支払いとして紐づけました ✓' : '別の支出として扱います ✓');
+}
+function renderRecMatchCard() {
+  const list = unsureRecMatches();
+  $('rec-match-card').style.display = list.length ? '' : 'none';
+  $('rec-match-list').innerHTML = list.map(({ r, ym, tx, expected }) => `
+    <div class="rec-match">
+      <div>${fmtMD(tx.date)}の「${esc(tx.memo || tx.category)}」${yen(tx.amount)} は、${Number(ym.slice(5, 7))}月分の「${esc(r.name)}」（登録額 ${yen(expected)}）の支払い？</div>
+      <div class="rec-match-actions">
+        <button class="btn-mini" onclick="answerRecMatch('${r.id}','${tx.id}',true)">はい</button>
+        <button class="btn-mini" onclick="answerRecMatch('${r.id}','${tx.id}',false)">別の支出</button>
+      </div>
+    </div>`).join('');
+}
 
 // 区切り日（既定10日・27日）のリスト
 function settlementDays() {
@@ -2288,10 +2455,12 @@ function settlementCheckpoints(fromStr, count) {
   return [...new Set(dates)].sort().filter(d => d > fromStr).slice(0, count);
 }
 // startStr を起点にした「自由に使えるお金」＝ startStr 時点の残高から次の次の区切り日までの底値
+// そこから、もうカードで使ったのに引き落としが期間より先の分（cardUsedBeyond）も引いておく。
 function freeMoneyFrom(startStr, coreIds) {
   const horizon = freeMoneyHorizon(startStr);
   let run = [...coreIds].reduce((s, id) => s + balanceOf(id), 0);   // 今日の現金＋銀行合計
-  let free = null, minAt = null;
+  let low = null, minAt = null, lowCount = 0;
+  const steps = [];                                       // 残高を動かした予定（内訳の表示用）
   for (const it of upcomingPayments(90)) {
     if (it.date > horizon) break;
     let delta = 0;
@@ -2303,13 +2472,78 @@ function freeMoneyFrom(startStr, coreIds) {
     }
     // 起点より前はただ残高を進めるだけ。起点当日の支払い（今日ぶんの家賃など）は
     // まだ払っていないので、底値とその理由の対象に含める。
-    if (it.date < startStr) { run += delta; continue; }
-    if (free === null) free = run;                        // 起点時点の残高を最初の候補に
+    if (it.date >= startStr && low === null) { low = run; lowCount = steps.length; }   // 起点時点の残高を最初の候補に
     run += delta;
-    if (run < free) { free = run; minAt = it; }
+    if (delta) steps.push({ date: it.date, name: it.name, delta });
+    if (it.date >= startStr && run < low) { low = run; minAt = it; lowCount = steps.length; }
   }
-  if (free === null) free = run;                          // 期間内に入出金がなければ起点残高そのまま
-  return { free, minAt, horizon, start: startStr };
+  if (low === null) { low = run; lowCount = steps.length; }   // 期間内に入出金がなければ起点残高そのまま
+  const cards = cardUsedBeyond(horizon, coreIds);
+  const cardUsed = cards.reduce((s, c) => s + c.amount, 0);
+  return { free: low - cardUsed, low, minAt, horizon, start: startStr, steps: steps.slice(0, lowCount), cards, cardUsed };
+}
+
+// カードで今日までに使ったうち、引き落としが horizon より後になる分。
+// 分割払いは「先に延ばす」ためのものなので、期間内の回だけを予定として数え、ここには入れない
+function cardUsedBeyond(horizon, coreIds) {
+  const out = [];
+  const today = todayStr();
+  const excluded = installmentExcludedTxIds();
+  const cy = Number(today.slice(0, 4)), cm = Number(today.slice(5, 7));
+  for (const c of S.paymentMethods.filter(m => m.type === 'credit' && m.billing)) {
+    if (!coreIds.has(c.billing.debitMethodId || debitMethodId())) continue;
+    for (let off = 0; off <= 4; off++) {
+      const [py, pm] = shiftYM(cy, cm, off);
+      const bill = billFor(c, py, pm);
+      if (bill.payDate <= horizon || bill.start > today) continue;
+      const used = S.transactions
+        .filter(t => (t.type === 'expense' || t.type === 'transfer') && t.methodId === c.id &&
+          t.date >= bill.start && t.date <= bill.end && t.date <= today && !excluded.has(t.id))
+        .reduce((s, t) => s + t.amount, 0)
+        + scheduledCreditRecurringForBill(c, bill.start, bill.end).items
+          .filter(i => i.date <= today).reduce((s, i) => s + i.amount, 0);
+      const adjustment = billAdjustmentFor(c, py, pm);
+      const split = billSplitFor(c, billAdjustmentKey(py, pm));
+      const amount = Math.max(0, (adjustment ? adjustment.amount : Math.max(0, used - billPointsFor(c, py, pm)))
+        - (split ? split.principal : 0));
+      if (amount > 0) out.push({ name: c.name, payDate: bill.payDate, amount });
+    }
+  }
+  return out;
+}
+
+/* ---------- ふだんの生活費 ----------
+   直近90日の記帳から1日平均を出す（固定費として扱っている記帳は除く）。月額を自分で決めてもよい */
+const DEFAULT_LIVING_CATEGORIES = ['食費', '日用品', '交通費', '医療・健康'];
+const LIVING_MIN_DAYS = 14;
+function livingSettings() {
+  const raw = S.living || {};
+  return {
+    categories: Array.isArray(raw.categories) ? raw.categories : DEFAULT_LIVING_CATEGORIES,
+    monthly: Number.isFinite(raw.monthly) && raw.monthly >= 0 ? raw.monthly : null,
+  };
+}
+function livingPerDay() {
+  const { categories, monthly } = livingSettings();
+  if (monthly !== null) return monthly / 30;
+  const today = todayStr();
+  const past = S.transactions.filter(t => t.type === 'expense' && t.date < today);
+  if (!past.length) return null;
+  const first = past.reduce((d, t) => t.date < d ? t.date : d, today);
+  const from = [first, addDaysStr(today, -90)].sort()[1];
+  const span = dateDistance(from, today);
+  if (span < LIVING_MIN_DAYS) return null;
+  const fixed = new Set();
+  for (let ym = ymAdd(from.slice(0, 7), -1); ym <= ymAdd(today.slice(0, 7), 1); ym = ymAdd(ym, 1)) {
+    for (const t of recordedMap(ym).values()) fixed.add(t.id);
+  }
+  const points = new Set(S.paymentMethods.filter(m => m.type === 'point').map(m => m.id));
+  return past.filter(t => t.date >= from && categories.includes(t.category) && !t.recurringId &&
+    !fixed.has(t.id) && !points.has(t.methodId)).reduce((s, t) => s + t.amount, 0) / span;
+}
+function livingCostFor(days) {
+  const perDay = livingPerDay();
+  return perDay === null ? null : Math.round(perDay * days);
 }
 
 // (py, pm)月に引き落とされる1回分の請求を計算
@@ -2471,6 +2705,7 @@ function scheduledCreditRecurringForBill(method, start, end) {
       if (r.cycle === 'yearly' && r.month !== m) continue;
       const due = recDueDate(r, y, m);
       if (due < start || due > end) continue;
+      if (end < todayStr() && end < recAssumeFrom(r)) continue;   // 登録前に締まった請求にはさかのぼらない
       // この月の実績があれば billFor() 側で数えられるため予定分は足さない
       if (recordedTxFor(r, ym)) continue;
       items.push({ recurringId:r.id, name:r.name, date:due, amount:recAmountFor(r, y, m) });
@@ -2481,12 +2716,10 @@ function scheduledCreditRecurringForBill(method, start, end) {
   return { items, amount:items.reduce((sum, i) => sum + i.amount, 0) };
 }
 
-// 締め前の請求だけ、実績に未記帳のクレカ固定費予定を足した見込み額を返す
+// 実績に未記帳のクレカ固定費を足した額を返す。固定費は確実に請求されるので、締めた後も外さない
 function expectedBillFor(method, py, pm) {
   const bill = billFor(method, py, pm);
-  const scheduled = bill.settled
-    ? { items:[], amount:0 }
-    : scheduledCreditRecurringForBill(method, bill.start, bill.end);
+  const scheduled = scheduledCreditRecurringForBill(method, bill.start, bill.end);
   const calculatedAmount = bill.amount + scheduled.amount;
   const pointsReserved = billPointsFor(method, py, pm);
   // 請求額より多いポイントは使えないので、超えた分は充当しない
@@ -2571,6 +2804,7 @@ function balanceOf(methodId) {
       if (t.toId === methodId) bal += t.amount;
     }
   }
+  for (const o of assumedPaymentsFor(methodId)) bal -= o.amount;   // 期日を過ぎた未記帳の固定費
   {
     const now = new Date();
     for (const c of S.paymentMethods.filter(m => m.type === 'credit' && m.billing)) {
@@ -4343,7 +4577,7 @@ function renderRecurring() {
   renderCreditBills();
   const list = S.recurring.slice().sort((a, b) => a.day - b.day);
   const due = dueItemsForViewMonth();
-  const pending = due.filter(x => x.status !== 'done').length;
+  const pending = due.filter(x => x.status !== 'done' && x.status !== 'assumed').length;
   const monthlyExpense = S.recurring.filter(r => r.active && r.kind === 'expense').reduce((sum, r) => sum + Number(r.amount || 0), 0);
   $('rec-summary').textContent = list.length ? `今月の未処理 ${pending}件 ・ 毎月の固定費目安 ${yen(monthlyExpense)}` : '';
   if (!list.length) {
@@ -4420,6 +4654,9 @@ function saveRec() {
     active: editingRecId ? S.recurring.find(r => r.id === editingRecId).active : true,
   };
   if (editingRecId) {
+    const old = S.recurring.find(r => r.id === editingRecId);
+    if (old.assumeFrom) rec.assumeFrom = old.assumeFrom;
+    if (['amount', 'kind', 'cycle', 'month', 'day', 'methodId', 'holidayRule'].some(k => (old[k] ?? '') !== (rec[k] ?? ''))) settleAssumed(old);
     S.recurring[S.recurring.findIndex(r => r.id === editingRecId)] = rec;
   } else {
     S.recurring.push(rec);
@@ -4432,6 +4669,8 @@ function saveRec() {
 
 function toggleRec(id) {
   const r = S.recurring.find(r => r.id === id);
+  if (r.active) settleAssumed(r);
+  else r.assumeFrom = todayStr();        // 停止していた間の分は引かない
   r.active = !r.active;
   persist(); render();
 }
@@ -4440,6 +4679,7 @@ async function deleteRec(id) {
   const r = S.recurring.find(r => r.id === id);
   if (!await appConfirm(`「${r.name}」を削除しますか？（過去の記帳は残ります）`)) return;
   const beforeDelete = JSON.stringify(S);
+  settleAssumed(r);
   S.recurring = S.recurring.filter(r => r.id !== id);
   persist(); render();
   toastAction('削除しました', '元に戻す', () => {
@@ -4865,6 +5105,7 @@ function renderSettings() {
     .filter(d => !used.has(d))
     .map(d => `<option value="${d}">${d}日</option>`).join('');
   renderMoodSettings();
+  renderLivingSettings();
   renderBackupStatus();
   renderReceiptStorage();
   renderCloudStatus();
@@ -4876,6 +5117,28 @@ function setMoodInputs(settings) {
   $('mood-settings-note').textContent = settings.basis === 'free'
     ? 'ホームの「今後、使って大丈夫」の総額で表情が変わります。'
     : 'ホームの「1日あたり目安」の金額で表情が変わります。';
+}
+
+function renderLivingSettings() {
+  const { categories, monthly } = livingSettings();
+  $('living-categories').innerHTML = S.categories.expense.map(c =>
+    `<label><input type="checkbox" value="${esc(c)}" ${categories.includes(c) ? 'checked' : ''}>${esc(c)}</label>`).join('');
+  $('living-monthly').value = monthly ?? '';
+  const month = livingCostFor(30);
+  $('living-note').textContent = month === null
+    ? '記帳が2週間分たまると見積もれます。' : `今の計算では 30日あたり約${yen(month)}です。`;
+}
+
+function saveLivingSettings() {
+  const raw = $('living-monthly').value.trim();
+  const monthly = raw === '' ? null : Math.round(Number(raw));
+  if (monthly !== null && !(monthly >= 0)) { toast('0円以上の数字で入力してください'); return; }
+  S.living = {
+    categories: [...document.querySelectorAll('#living-categories input:checked')].map(i => i.value),
+    monthly,
+  };
+  persist(); render();
+  toast('生活費の設定を保存しました ✓');
 }
 
 function renderMoodSettings() {
@@ -5211,6 +5474,6 @@ function init() {
 init();
 initializeCloud();
 </script>
-<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-10-29 カード請求からポイント分を先に引けるように</div>
+<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22 使えるお金の計算を見直し（固定費・カード利用分・生活費）</div>
 </body>
 </html>
