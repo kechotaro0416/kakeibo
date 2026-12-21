@@ -114,6 +114,12 @@
   .mood-meter-head strong { color:#fff; font-size:11px; }
   .mood-track { height:6px; margin-top:6px; border-radius:999px; overflow:hidden; background:rgba(255,255,255,.17); }
   .mood-track span { display:block; width:0; height:100%; border-radius:inherit; background:linear-gradient(90deg,#fff3a8,#fff); box-shadow:0 0 8px rgba(255,255,255,.45); transition:width .45s ease; }
+  .future-table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; font-variant-numeric:tabular-nums; }
+  .future-table th, .future-table td { padding:8px 4px; border-top:1px solid var(--line); text-align:right; white-space:nowrap; }
+  .future-table thead th { border-top:0; font-size:11px; font-weight:600; color:var(--muted); }
+  .future-table th:first-child { text-align:left; }
+  .future-table td:last-child { font-weight:800; }
+  .future-table td.minus { color:var(--expense); }
   .hero-play { margin-top:8px; color:#fff; font-size:13px; font-weight:700; line-height:1.5; position:relative; z-index:1; }
   .hero-play small { display:block; font-size:11px; font-weight:600; opacity:.85; }
   .living-categories { display:flex; flex-wrap:wrap; gap:8px 14px; margin-bottom:6px; }
@@ -2505,13 +2511,14 @@ function settlementCheckpoints(fromStr, count) {
 // startStr を起点にした「自由に使えるお金」＝ startStr 時点の残高から次の次の区切り日までの底値
 // すでにカードで使った分の引き落としが区切り日より先なら、その引き落とし日まで期間を延ばす。
 // 先の引き落としだけを今の残高から引くと、それまでに入る給料・仕送りが無視されて引きすぎになる。
+const FORECAST_DAYS = 170;   // 約3か月先の区切り日から、さらに2つ先の区切り日までを覆う
 function freeMoneyFrom(startStr, coreIds) {
   const horizon = cardUsedBeyond(freeMoneyHorizon(startStr), coreIds)
     .reduce((d, c) => c.payDate > d ? c.payDate : d, freeMoneyHorizon(startStr));
   let run = [...coreIds].reduce((s, id) => s + balanceOf(id), 0);   // 今日の現金＋銀行合計
   let low = null, minAt = null, lowCount = 0;
   const steps = [];                                       // 残高を動かした予定（内訳の表示用）
-  for (const it of upcomingPayments(130)) {
+  for (const it of upcomingPayments(FORECAST_DAYS)) {
     if (it.date > horizon) break;
     let delta = 0;
     if (it.toId) {
@@ -2529,6 +2536,19 @@ function freeMoneyFrom(startStr, coreIds) {
   }
   if (low === null) { low = run; lowCount = steps.length; }   // 期間内に入出金がなければ起点残高そのまま
   return { free: low, minAt, horizon, start: startStr, steps: steps.slice(0, lowCount) };
+}
+
+// dateStr の入出金をすべて終えた後の、現金＋銀行の見込み残高
+function projectedBalance(dateStr, coreIds) {
+  let run = [...coreIds].reduce((s, id) => s + balanceOf(id), 0);
+  for (const it of upcomingPayments(FORECAST_DAYS)) {
+    if (it.date > dateStr) break;
+    if (it.toId) {
+      if (coreIds.has(it.methodId)) run -= it.amount;
+      if (coreIds.has(it.toId)) run += it.amount;
+    } else if (coreIds.has(it.methodId)) run += it.flow === 'in' ? it.amount : -it.amount;
+  }
+  return run;
 }
 
 // カードで今日までに使ったうち、引き落としが horizon より後になる分。
@@ -2957,24 +2977,24 @@ function renderBalances() {
   if (rows.length > 1) {
     html += `<div class="bal-row total"><span class="bname">合計</span><span class="bval ${total < 0 ? 'minus' : ''}">${total < 0 ? '−' : ''}${yen(Math.abs(total))}</span></div>`;
   }
-  // 自由に使えるお金（底値方式）: 今 と、次にくる2つの区切り日（例 27日・翌10日）を起点にした3段を表示。
+  // 自由に使えるお金（底値方式）: 今 と、次にくる6つの区切り日（約3か月）を起点に表示。
   // 各段は「その起点の残高から、次の次の区切り日までで一番低くなる残高」＝そこまで使ってもどの支払いも滞らない額。
   const coreIds = new Set(rows.filter(m => m.type === 'cash' || m.type === 'bank').map(m => m.id));
   if (coreIds.size) {
-    const starts = [todayStr(), ...settlementCheckpoints(todayStr(), 2)];
-    const labels = ['今使えるお金', `${fmtMD(starts[1])}以降に使えるお金`, `${fmtMD(starts[2])}以降に使えるお金`];
-    let firstFree = null;
-    starts.forEach((start, i) => {
-      const r = freeMoneyFrom(start, coreIds);
-      const primary = i === 0;
-      if (primary) firstFree = r.free;
-      else if (r.free === firstFree) return;             // 同じ額なら繰り返さない
-      html += `
-      <div class="free-row ${primary ? '' : 'free-sub'}">
-        <span class="fname">${labels[i]}<span class="free-note">${fmtMD(r.horizon)}まで${r.minAt ? `。一番きついのは ${fmtMD(r.minAt.date)}「${esc(r.minAt.name)}」の後` : ''}</span></span>
-        <span class="fval ${r.free < 0 ? 'minus' : ''}">${r.free < 0 ? '−' : ''}${yen(Math.abs(r.free))}</span>
+    const now = freeMoneyFrom(todayStr(), coreIds);
+    html += `
+      <div class="free-row">
+        <span class="fname">今使えるお金<span class="free-note">${fmtMD(now.horizon)}まで${now.minAt ? `。一番きついのは ${fmtMD(now.minAt.date)}「${esc(now.minAt.name)}」の後` : ''}</span></span>
+        <span class="fval ${now.free < 0 ? 'minus' : ''}">${minusYen(now.free)}</span>
       </div>`;
-    });
+    const cell = n => `<td class="${n < 0 ? 'minus' : ''}">${minusYen(n)}</td>`;
+    html += `
+      <table class="future-table">
+        <thead><tr><th>今後</th><th>支払い後の残高</th><th>使えるお金</th></tr></thead>
+        <tbody>${settlementCheckpoints(todayStr(), 6).map(d =>
+          `<tr><th>${fmtMD(d)}以降</th>${cell(projectedBalance(d, coreIds))}${cell(freeMoneyFrom(d, coreIds).free)}</tr>`).join('')}</tbody>
+      </table>
+      <div class="empty" style="padding:8px 0 0;font-size:11px">「使えるお金」は、その後の支払いに備える分を残した額です。登録した給料・固定費と、もうカードで使った分だけで計算しているので、これから使う分は減ります。</div>`;
   }
   $('balance-list').innerHTML = html;
 }
@@ -5527,6 +5547,6 @@ function init() {
 init();
 initializeCloud();
 </script>
-<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22c カード利用分の引きすぎと、過去の固定費の誤った差し引きを修正</div>
+<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22d 今後使えるお金を約3か月先まで表示</div>
 </body>
 </html>
