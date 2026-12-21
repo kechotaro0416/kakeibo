@@ -2063,9 +2063,11 @@ function renderForecastBreakdown(ids, free, living) {
   const minus = n => `<span style="color:var(--expense)">−${yen(n)}</span>`;
   const assumed = [...ids].flatMap(id => assumedPaymentsFor(id)).sort((a, b) => a.date.localeCompare(b.date));
   const current = [...ids].reduce((sum, id) => sum + balanceOf(id), 0);
-  const recorded = current + assumed.reduce((sum, o) => sum + o.amount, 0);
+  const recorded = current - assumed.reduce((sum, o) => sum + o.delta, 0);
   let html = row('現金・銀行の残高（記帳どおり）', minusYen(recorded));
-  for (const o of assumed) html += row(`${fmtMD(o.date)} ${esc(o.name)}（支払い済み扱い）`, minus(o.amount));
+  for (const o of assumed) html += row(
+    `${fmtMD(o.date)} ${esc(o.name)}（${o.delta > 0 ? '入金' : '支払い'}済み扱い） <button class="btn-mini" onclick="skipAssumed('${o.r.id}','${o.ym}')">外す</button>`,
+    o.delta > 0 ? `<span style="color:var(--income)">+${yen(o.delta)}</span>` : minus(o.amount));
   for (const s of free.steps) html += row(`${fmtMD(s.date)} ${esc(s.name)}`,
     s.delta < 0 ? minus(-s.delta) : `<span style="color:var(--income)">+${yen(s.delta)}</span>`);
   for (const c of free.cards) html += row(`${esc(c.name)} 利用済み（${fmtMD(c.payDate)}引き落とし）`, minus(c.amount));
@@ -2078,7 +2080,7 @@ function renderForecastBreakdown(ids, free, living) {
   $('forecast-breakdown').innerHTML = html + `
     <div class="empty" style="padding:8px 0 0">${free.minAt
       ? `${fmtMD(free.minAt.date)}「${esc(free.minAt.name)}」の後が一番少なくなるので、そこまでの入出金で計算しています。`
-      : `${fmtMD(free.horizon)}まで、今の残高を下回る予定はありません。`}給料などの収入は、入る日までは使える額に足しません。${living === null ? '<br>記帳が2週間分たまると、ふだんの生活費も見積もります。' : ''}</div>`;
+      : `${fmtMD(free.horizon)}まで、今の残高を下回る予定はありません。`}給料などの収入は、入る日までは使える額に足しません。${assumed.length ? '<br>「済み扱い」は未記帳の固定費・定期収入です。すでに別の形で記帳している時や、残高に含まれている時は「外す」を押してください。' : ''}${living === null ? '<br>記帳が2週間分たまると、ふだんの生活費も見積もります。' : ''}</div>`;
 }
 
 function renderQuickEntries() {
@@ -2164,8 +2166,9 @@ function dueItemsForViewMonth() {
     const dueDate = recDueDate(r, view.y, view.m);
     const amount = recAmountFor(r, view.y, view.m);
     const rec = recordedTxFor(r, monthPrefix());
-    const assumed = !rec && dueDate < today && r.kind !== 'income' && dueDate >= recAssumeFrom(r);
-    let status = rec ? 'done' : assumed ? 'assumed' : (dueDate < today ? 'overdue' : 'upcoming');
+    const skipped = !rec && isRecSkipped(r, monthPrefix());
+    const assumed = !rec && !skipped && dueDate < today && dueDate >= recAssumeFrom(r);
+    let status = rec ? 'done' : skipped ? 'skipped' : assumed ? 'assumed' : (dueDate < today ? 'overdue' : 'upcoming');
     items.push({ r, dueDate, amount, status, recordedAmount: rec ? rec.amount : null,
                  autoLinked: !!(rec && rec.recurringId !== r.id) });
   }
@@ -2176,7 +2179,7 @@ function dueItemsForViewMonth() {
 function renderDueList() {
   const items = dueItemsForViewMonth();
   const overdue = items.filter(i => i.status === 'overdue');
-  const pending = items.filter(i => i.status !== 'done' && i.status !== 'assumed');
+  const pending = items.filter(i => !['done', 'assumed', 'skipped'].includes(i.status));
   const badge = $('due-badge');
   badge.textContent = overdue.length ? `要確認 ${overdue.length}` : pending.length ? `${pending.length}件` : '';
   badge.className = `count-badge${overdue.length ? ' warn' : ''}`;
@@ -2187,7 +2190,7 @@ function renderDueList() {
     $('due-list').innerHTML = '<div class="empty">この月に支払い予定の固定費はありません。<br>「予定」タブからサブスクや光熱費を登録できます。</div>';
     return;
   }
-  const chip = { assumed:'<span class="chip done">支払い済み扱い</span>', done:'<span class="chip done">記帳済み ✓</span>', overdue:'<span class="chip overdue">未記帳！</span>', upcoming:'<span class="chip upcoming">予定</span>' };
+  const chip = { skipped:'<span class="chip upcoming">数えない</span>', assumed:'<span class="chip done">支払い済み扱い</span>', done:'<span class="chip done">記帳済み ✓</span>', overdue:'<span class="chip overdue">未記帳！</span>', upcoming:'<span class="chip upcoming">予定</span>' };
   const ym = `${view.y}-${pad2(view.m)}`;
   $('due-list').innerHTML = items.map(i => `
     <div class="due-item" ${i.status !== 'done' ? `onclick="editOccurrence('${i.r.id}','${ym}','${fmtMD(i.dueDate)}')" style="cursor:pointer"` : ''}>
@@ -2196,7 +2199,7 @@ function renderDueList() {
         <div class="sub">${fmtMD(i.dueDate)}・${esc(methodName(i.r.methodId))}${i.status !== 'done' ? '・タップで今月分の金額を変更' : ''}</div>
       </div>
       <div class="amt ${i.r.kind === 'income' ? 'income' : ''}">${i.r.kind === 'income' ? '+' : ''}${yen(i.recordedAmount ?? i.amount)}</div>
-      ${chip[i.status]}
+      ${i.status === 'assumed' && i.r.kind === 'income' ? '<span class="chip done">入金済み扱い</span>' : chip[i.status]}
       ${i.status !== 'done' ? `<button class="btn-record" onclick="event.stopPropagation(); recordFromRecurring('${i.r.id}','${i.dueDate}',${i.amount})">記帳</button>` : ''}
     </div>`).join('');
 }
@@ -2273,66 +2276,102 @@ function recAmountFor(r, y, m) {
    「残高から引かれた分」と「これから出ていく予定」で二重に数えられてしまう。 */
 let _recMatchCache = new Map();   // render() のたびに作り直す（下の render で clear）
 
-// その日付の記帳が、固定費 r の「何月分」にあたるか。
-// 土日祝の調整で支払日が前後の月へずれる時（1日→前月末、月末→翌月頭）だけ、暦の月と変わる
-function recOccurrenceYm(r, dateStr) {
-  const ym = dateStr.slice(0, 7);
-  if (r.holidayRule !== 'prev' && r.holidayRule !== 'next') return ym;
-  const hits = [];
+// 記帳の日付の近くにある、固定費 r の支払い回（前月分・当月分・翌月分）と、期日からの日数
+function recNearOccurrences(r, dateStr) {
+  const out = [];
   for (const off of [-1, 0, 1]) {
-    const c = ymAdd(ym, off);
-    const m = Number(c.slice(5, 7));
+    const ym = ymAdd(dateStr.slice(0, 7), off);
+    const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
     if (r.cycle === 'yearly' && r.month !== m) continue;
-    const due = recDueDate(r, Number(c.slice(0, 4)), m);
-    if (due.slice(0, 7) === ym) hits.push({ c, gap: Math.abs(dateDistance(due, dateStr)) });
+    const due = recDueDate(r, y, m);
+    out.push({ ym, gap: Math.abs(dateDistance(due, dateStr)), sameMonth: due.slice(0, 7) === dateStr.slice(0, 7),
+               expected: recAmountFor(r, y, m) });
   }
-  if (!hits.length) return ym;
-  return hits.sort((x, y) => x.gap - y.gap)[0].c;
-}
-
-// 固定費 r の ym 月分の記帳かもしれない、紐づけのない記帳
-function recCandidates(r, ym, used) {
-  const wantType = r.kind === 'income' ? 'income' : 'expense';
-  return S.transactions.filter(t => t.type === wantType && t.methodId === r.methodId && !t.recurringId &&
-    !used.has(t.id) && !(t.notRecurringIds || []).includes(r.id) && recOccurrenceYm(r, t.date) === ym);
+  return out;
 }
 function isOnlyRecInCategory(r) {
   return S.recurring.filter(x => x.active && x.category === r.category && x.methodId === r.methodId).length === 1;
 }
+const recNameKey = s => String(s || '').normalize('NFKC').toLowerCase().replace(/\s/g, '');
 
-function recordedMap(ym) {
-  if (_recMatchCache.has(ym)) return _recMatchCache.get(ym);
-  const map = new Map();
-  const used = new Set();
-  // 1) recurringId で明示的に紐づいているものを最優先
-  for (const r of S.recurring) {
-    const linked = S.transactions.find(t => t.recurringId === r.id && t.type !== 'transfer' &&
-      !used.has(t.id) && recOccurrenceYm(r, t.date) === ym);
-    if (linked) { map.set(r.id, linked); used.add(linked.id); }
+// 紐づけのない記帳 t が、固定費 r の1回分（o）らしいか。数字が小さいほど確か。違うなら 0
+function recMatchTier(r, t, o, onlyInCategory) {
+  const income = r.kind === 'income';
+  if ((t.notRecurringIds || []).includes(r.id)) return 0;
+  const near = o.gap <= 16 || o.sameMonth;                    // 早め・遅めの支払いで月をまたいでも拾う
+  const ratio = o.expected > 0 ? Math.abs(t.amount - o.expected) / o.expected : 1;
+  const sameMethod = t.methodId === r.methodId;
+  if (t.type === (income ? 'income' : 'expense')) {
+    const memo = recNameKey(t.memo), name = recNameKey(r.name);
+    const named = name && (memo.includes(name) || (memo.length >= 2 && name.includes(memo)));
+    if (named && near && (sameMethod || ratio <= 0.5)) return 1;
+    const sameCat = t.category === r.category;
+    if (sameMethod && sameCat && near) {
+      if (ratio === 0) return 2;
+      if (onlyInCategory && (income || ratio <= 0.3)) return 3;   // 光熱費・給料の変動ぶん
+    }
+    // 名前・カテゴリ・支払い方法が登録と違っても、期日の近くに同額があれば同じ支払いとみなす
+    if (ratio === 0 && t.amount >= 1000 && o.gap <= 10) return 4;
+  } else if (!income && t.type === 'transfer' && sameMethod && ratio === 0 && t.amount >= 1000 && o.gap <= 5) {
+    // 積立・送金などを振替で記帳した分。現金の引き出しは支払いではないので除く
+    const to = S.paymentMethods.find(m => m.id === t.toId);
+    if (to && to.type !== 'cash') return 5;
   }
-  // 2) 紐づけのない記帳を照合（同じ支払い方法であることが前提）
-  const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
-  for (const r of S.recurring) {
-    if (map.has(r.id)) continue;
-    const expected = recAmountFor(r, y, m);
-    const cands = recCandidates(r, ym, used);
-    const sameCatTx = cands.filter(t => t.category === r.category);
-    // カテゴリだけの一致で決めてよいのは、候補が1件で金額も近い時（光熱費の変動ぶん±30%）だけ。
-    // 離れている時は unsureRecMatches() が本人に確認する。収入は額の変動が大きいので金額を問わない
-    const lone = isOnlyRecInCategory(r) && sameCatTx.length === 1 ? sameCatTx[0] : null;
-    const hit = cands.find(t => (t.memo || '').includes(r.name))
-      || sameCatTx.find(t => t.amount === expected)
-      || (lone && (r.kind === 'income' || Math.abs(lone.amount - expected) <= expected * 0.3) ? lone : null);
-    if (hit) { map.set(r.id, hit); used.add(hit.id); }
-  }
-  _recMatchCache.set(ym, map);
-  return map;
+  return 0;
 }
+
+// 記帳1件は固定費1回分にだけ対応させる。確かなもの・期日に近いものから順に決める
+function buildRecordedMaps() {
+  const pairs = [];
+  for (const r of S.recurring) {
+    const only = isOnlyRecInCategory(r);
+    for (const t of S.transactions) {
+      if (t.recurringId) {
+        if (t.recurringId !== r.id || t.type === 'transfer') continue;
+        for (const o of recNearOccurrences(r, t.date)) if (o.gap <= 31) pairs.push({ r, t, o, tier: 0 });
+        continue;
+      }
+      for (const o of recNearOccurrences(r, t.date)) {
+        const tier = recMatchTier(r, t, o, only);
+        if (tier) pairs.push({ r, t, o, tier });
+      }
+    }
+  }
+  pairs.sort((x, y) => x.tier - y.tier || x.o.gap - y.o.gap || x.t.date.localeCompare(y.t.date));
+  const maps = new Map(), used = new Set();
+  for (const { r, t, o } of pairs) {
+    if (used.has(t.id)) continue;
+    if (!maps.has(o.ym)) maps.set(o.ym, new Map());
+    if (maps.get(o.ym).has(r.id)) continue;
+    maps.get(o.ym).set(r.id, t);
+    used.add(t.id);
+  }
+  return { maps, used };
+}
+function recordedAll() {
+  if (!_recMatchCache.has('all')) _recMatchCache.set('all', buildRecordedMaps());
+  return _recMatchCache.get('all');
+}
+function recordedMap(ym) { return recordedAll().maps.get(ym) || new Map(); }
 function recordedTxFor(r, ym) { return recordedMap(ym).get(r.id) || null; }
 
-/* ---------- 期日を過ぎた未記帳の固定費 ----------
+/* ---------- 期日を過ぎた未記帳の固定費・定期収入 ----------
    固定費は確実に出ていくものなので、期日を過ぎたら登録額どおり払った前提で残高から引く。
+   定期収入も同じく入った前提で足す（支出だけ引くと、記帳していない月のぶんだけ残高が減り続ける）。
    あとから記帳すれば、その実績に置き換わる（両方は引かない）。 */
+// 本人が「この回は数えない」にした分
+function isRecSkipped(r, ym) { return (r.skipYms || []).includes(ym); }
+function skipAssumed(recId, ym) {
+  const r = S.recurring.find(x => x.id === recId);
+  if (!r || isRecSkipped(r, ym)) return;
+  r.skipYms = [...(r.skipYms || []), ym];
+  persist(); render();
+  toastAction(`「${r.name}」${Number(ym.slice(5, 7))}月分を計算から外しました`, '元に戻す', () => {
+    const cur = S.recurring.find(x => x.id === recId);
+    if (cur) cur.skipYms = (cur.skipYms || []).filter(x => x !== ym);
+    persist(); render();
+  });
+}
 // いつの分から「払った前提」にするか。登録・再開した日より前の分までさかのぼらない
 function recAssumeFrom(r) {
   if (r.assumeFrom) return r.assumeFrom;
@@ -2343,11 +2382,11 @@ function recAssumeFrom(r) {
   }
   return todayStr().slice(0, 8) + '01';
 }
-// afterStr より後〜昨日までに期日が来た、未記帳の固定費。
+// afterStr より後〜昨日までに期日が来た、未記帳の固定費・定期収入。
 // 今日が期日の分は upcomingPayments() が予定として数えるので、ここには入れない
 function assumedOccurrences(r, afterStr) {
   const out = [];
-  if (!r.active || r.kind === 'income') return out;
+  if (!r.active) return out;
   const today = todayStr(), from = recAssumeFrom(r);
   const last = ymAdd(today.slice(0, 7), 1);                   // 翌月1日分が前倒しで今月末になることがある
   const begin = from > afterStr ? from : afterStr;
@@ -2355,8 +2394,9 @@ function assumedOccurrences(r, afterStr) {
     const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
     if (r.cycle === 'yearly' && r.month !== m) continue;
     const due = recDueDate(r, y, m);
-    if (due <= afterStr || due < from || due >= today || recordedTxFor(r, ym)) continue;
-    out.push({ r, ym, date: due, name: r.name, amount: recAmountFor(r, y, m), methodId: r.methodId });
+    if (due <= afterStr || due < from || due >= today || isRecSkipped(r, ym) || recordedTxFor(r, ym)) continue;
+    const amount = recAmountFor(r, y, m);
+    out.push({ r, ym, date: due, name: r.name, amount, delta: r.kind === 'income' ? amount : -amount, methodId: r.methodId });
   }
   return out;
 }
@@ -2381,7 +2421,7 @@ function settleAssumed(r) {
   }
   const list = assumedOccurrences(r, after);
   for (const o of list) S.transactions.push({
-    id: uid(), type: 'expense', date: o.date, amount: o.amount, methodId: r.methodId, category: r.category,
+    id: uid(), type: r.kind === 'income' ? 'income' : 'expense', date: o.date, amount: o.amount, methodId: r.methodId, category: r.category,
     memo: r.name, createdAt: Date.now(), dayOrder: nextDayOrder(o.date), recurringId: r.id,
   });
   _recMatchCache.clear();
@@ -2398,8 +2438,9 @@ function unsureRecMatches() {
       const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
       if (r.cycle === 'yearly' && r.month !== m) continue;
       if (recDueDate(r, y, m) < recAssumeFrom(r) || recordedTxFor(r, ym)) continue;
-      const used = new Set([...recordedMap(ym).values()].map(t => t.id));
-      const cands = recCandidates(r, ym, used).filter(t => t.category === r.category);
+      if (isRecSkipped(r, ym)) continue;
+      const cands = S.transactions.filter(t => t.type === 'expense' && t.methodId === r.methodId && t.category === r.category &&
+        !t.recurringId && !recordedAll().used.has(t.id) && !(t.notRecurringIds || []).includes(r.id) && t.date.startsWith(ym));
       if (cands.length === 1) out.push({ r, ym, tx: cands[0], expected: recAmountFor(r, y, m) });
     }
   }
@@ -2707,7 +2748,7 @@ function scheduledCreditRecurringForBill(method, start, end) {
       if (due < start || due > end) continue;
       if (end < todayStr() && end < recAssumeFrom(r)) continue;   // 登録前に締まった請求にはさかのぼらない
       // この月の実績があれば billFor() 側で数えられるため予定分は足さない
-      if (recordedTxFor(r, ym)) continue;
+      if (recordedTxFor(r, ym) || isRecSkipped(r, ym)) continue;
       items.push({ recurringId:r.id, name:r.name, date:due, amount:recAmountFor(r, y, m) });
     }
     if (ym === endYm) break;
@@ -2804,7 +2845,7 @@ function balanceOf(methodId) {
       if (t.toId === methodId) bal += t.amount;
     }
   }
-  for (const o of assumedPaymentsFor(methodId)) bal -= o.amount;   // 期日を過ぎた未記帳の固定費
+  for (const o of assumedPaymentsFor(methodId)) bal += o.delta;   // 期日を過ぎた未記帳の固定費・定期収入
   {
     const now = new Date();
     for (const c of S.paymentMethods.filter(m => m.type === 'credit' && m.billing)) {
@@ -4577,7 +4618,7 @@ function renderRecurring() {
   renderCreditBills();
   const list = S.recurring.slice().sort((a, b) => a.day - b.day);
   const due = dueItemsForViewMonth();
-  const pending = due.filter(x => x.status !== 'done' && x.status !== 'assumed').length;
+  const pending = due.filter(x => !['done', 'assumed', 'skipped'].includes(x.status)).length;
   const monthlyExpense = S.recurring.filter(r => r.active && r.kind === 'expense').reduce((sum, r) => sum + Number(r.amount || 0), 0);
   $('rec-summary').textContent = list.length ? `今月の未処理 ${pending}件 ・ 毎月の固定費目安 ${yen(monthlyExpense)}` : '';
   if (!list.length) {
@@ -4656,6 +4697,7 @@ function saveRec() {
   if (editingRecId) {
     const old = S.recurring.find(r => r.id === editingRecId);
     if (old.assumeFrom) rec.assumeFrom = old.assumeFrom;
+    if (old.skipYms) rec.skipYms = old.skipYms;
     if (['amount', 'kind', 'cycle', 'month', 'day', 'methodId', 'holidayRule'].some(k => (old[k] ?? '') !== (rec[k] ?? ''))) settleAssumed(old);
     S.recurring[S.recurring.findIndex(r => r.id === editingRecId)] = rec;
   } else {
@@ -5474,6 +5516,6 @@ function init() {
 init();
 initializeCloud();
 </script>
-<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22 使えるお金の計算を見直し（固定費・カード利用分・生活費）</div>
+<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22b 固定費の二重引きを修正、定期収入も自動で反映</div>
 </body>
 </html>
