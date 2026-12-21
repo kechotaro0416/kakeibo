@@ -944,7 +944,7 @@
       <h2>「自由に使えるお金」の区切り日</h2>
       <p style="font-size:13px;color:var(--muted);line-height:1.7">
         お金が大きく動く日（クレカ引き落としの10日、家賃の27日など）を「区切り日」にします。
-        「自由に使えるお金」は<b>次の次の区切り日まで</b>の入出金で計算されます。<br>
+        「自由に使えるお金」は<b>次の次の区切り日まで</b>の入出金で計算されます。カードで使った分の引き落としがそれより先なら、その日まで見ます。<br>
         <span style="font-size:12px">例）今日が15日なら次は27日・その次の翌月10日まで／28日なら翌月10日・その次の27日まで</span>
       </p>
       <div id="settlement-list"></div>
@@ -956,7 +956,7 @@
     <div class="card" id="living-settings-card">
       <h2>ふだんの生活費</h2>
       <p style="font-size:13px;color:var(--muted);line-height:1.7">
-        「自由に遊べるお金」を出す時に差し引く額です。選んだカテゴリの直近90日の平均から見積もります。
+        「自由に遊べるお金」を出す時に差し引く額です。選んだカテゴリの直近90日の平均から見積もります（1回1万円以上の出費は除きます）。
       </p>
       <div id="living-categories" class="living-categories"></div>
       <label for="living-monthly">月額を自分で決める（空欄なら自動）</label>
@@ -2034,10 +2034,10 @@ function renderHero(expense) {
     const daysLeft = Math.max(1, Math.round((new Date(free.horizon + 'T00:00:00') - new Date(todayStr() + 'T00:00:00')) / 86400000));
     const daily = free.free > 0 ? Math.floor(free.free / daysLeft) : 0;
     $('free-money-value').textContent = `${free.free < 0 ? '−' : ''}${yen(Math.abs(free.free))}`;
-    $('free-money-note').textContent = `${fmtMD(free.horizon)}まで、支払いに困らない額`;
+    $('free-money-note').textContent = `${fmtMD(free.horizon)}までの支払いに困らない額`;
     $('daily-budget-value').textContent = free.free >= 0 ? yen(daily) : '¥0';
     applyNokorinMood(nokorinMoodFor(free.free, daily));
-    const living = livingCostFor(daysLeft);
+    const living = livingCostFor(dateDistance(todayStr(), freeMoneyHorizon(todayStr())));
     renderHeroPlay(free.free, living);
     renderForecastBreakdown(ids, free, living);
   }
@@ -2054,8 +2054,8 @@ function renderHeroPlay(free, living) {
   const play = free - living;
   box.style.display = '';
   box.innerHTML = play >= 0
-    ? `うち自由に遊べるお金 ${yen(play)}<small>ふだんの生活費 約${yen(living)}を除いた額</small>`
-    : `自由に遊べるお金 ¥0<small>ふだんの生活費 約${yen(living)}に ${yen(-play)} 足りない見込み</small>`;
+    ? `うち自由に遊べるお金 ${yen(play)}<small>${fmtMD(freeMoneyHorizon(todayStr()))}までの生活費 約${yen(living)}を除いた額</small>`
+    : `自由に遊べるお金 ¥0<small>${fmtMD(freeMoneyHorizon(todayStr()))}までの生活費 約${yen(living)}に ${yen(-play)} 足りない見込み</small>`;
 }
 
 function renderForecastBreakdown(ids, free, living) {
@@ -2070,17 +2070,16 @@ function renderForecastBreakdown(ids, free, living) {
     o.delta > 0 ? `<span style="color:var(--income)">+${yen(o.delta)}</span>` : minus(o.amount));
   for (const s of free.steps) html += row(`${fmtMD(s.date)} ${esc(s.name)}`,
     s.delta < 0 ? minus(-s.delta) : `<span style="color:var(--income)">+${yen(s.delta)}</span>`);
-  for (const c of free.cards) html += row(`${esc(c.name)} 利用済み（${fmtMD(c.payDate)}引き落とし）`, minus(c.amount));
   html += row('支払いに困らない額', minusYen(free.free), 'sum');
   if (living !== null) {
-    html += row(`${fmtMD(free.horizon)}までのふだんの生活費`, minus(living));
+    html += row(`${fmtMD(freeMoneyHorizon(todayStr()))}までのふだんの生活費`, minus(living));
     html += row('自由に遊べるお金', minusYen(free.free - living), 'sum');
   }
   $('forecast-detail-card').style.display = '';
   $('forecast-breakdown').innerHTML = html + `
     <div class="empty" style="padding:8px 0 0">${free.minAt
       ? `${fmtMD(free.minAt.date)}「${esc(free.minAt.name)}」の後が一番少なくなるので、そこまでの入出金で計算しています。`
-      : `${fmtMD(free.horizon)}まで、今の残高を下回る予定はありません。`}給料などの収入は、入る日までは使える額に足しません。${assumed.length ? '<br>「済み扱い」は未記帳の固定費・定期収入です。すでに別の形で記帳している時や、残高に含まれている時は「外す」を押してください。' : ''}${living === null ? '<br>記帳が2週間分たまると、ふだんの生活費も見積もります。' : ''}</div>`;
+      : `${fmtMD(free.horizon)}まで、今の残高を下回る予定はありません。`}カードで使った分は、引き落とし日までに入る給料なども含めて足りるかを見ています。${assumed.length ? '<br>「済み扱い」は未記帳の固定費・定期収入です。すでに別の形で記帳している時や、残高に含まれている時は「外す」を押してください。' : ''}${living === null ? '<br>記帳が2週間分たまると、ふだんの生活費も見積もります。' : ''}</div>`;
 }
 
 function renderQuickEntries() {
@@ -2166,7 +2165,7 @@ function dueItemsForViewMonth() {
     const dueDate = recDueDate(r, view.y, view.m);
     const amount = recAmountFor(r, view.y, view.m);
     const rec = recordedTxFor(r, monthPrefix());
-    const skipped = !rec && isRecSkipped(r, monthPrefix());
+    const skipped = !rec && (isRecSkipped(r, monthPrefix()) || (dueDate < today && hasLaterRecord(r, monthPrefix())));
     const assumed = !rec && !skipped && dueDate < today && dueDate >= recAssumeFrom(r);
     let status = rec ? 'done' : skipped ? 'skipped' : assumed ? 'assumed' : (dueDate < today ? 'overdue' : 'upcoming');
     items.push({ r, dueDate, amount, status, recordedAmount: rec ? rec.amount : null,
@@ -2297,7 +2296,7 @@ const recNameKey = s => String(s || '').normalize('NFKC').toLowerCase().replace(
 // 紐づけのない記帳 t が、固定費 r の1回分（o）らしいか。数字が小さいほど確か。違うなら 0
 function recMatchTier(r, t, o, onlyInCategory) {
   const income = r.kind === 'income';
-  if ((t.notRecurringIds || []).includes(r.id)) return 0;
+  if (!r.active || (t.notRecurringIds || []).includes(r.id)) return 0;
   const near = o.gap <= 16 || o.sameMonth;                    // 早め・遅めの支払いで月をまたいでも拾う
   const ratio = o.expected > 0 ? Math.abs(t.amount - o.expected) / o.expected : 1;
   const sameMethod = t.methodId === r.methodId;
@@ -2310,9 +2309,10 @@ function recMatchTier(r, t, o, onlyInCategory) {
       if (ratio === 0) return 2;
       if (onlyInCategory && (income || ratio <= 0.3)) return 3;   // 光熱費・給料の変動ぶん
     }
-    // 名前・カテゴリ・支払い方法が登録と違っても、期日の近くに同額があれば同じ支払いとみなす
-    if (ratio === 0 && t.amount >= 1000 && o.gap <= 10) return 4;
-  } else if (!income && t.type === 'transfer' && sameMethod && ratio === 0 && t.amount >= 1000 && o.gap <= 5) {
+    // 支払い方法が登録と違っても、期日の近くに同額があれば同じ支払いとみなす。
+    // カテゴリまで違う時は、食事代などと偶然そろうことがあるので大きい額（家賃など）だけにする
+    if (ratio === 0 && o.gap <= 10 && t.amount >= (sameCat ? 1000 : 10000)) return 4;
+  } else if (!income && t.type === 'transfer' && sameMethod && ratio === 0 && t.amount >= 10000 && o.gap <= 5) {
     // 積立・送金などを振替で記帳した分。現金の引き出しは支払いではないので除く
     const to = S.paymentMethods.find(m => m.id === t.toId);
     if (to && to.type !== 'cash') return 5;
@@ -2328,7 +2328,8 @@ function buildRecordedMaps() {
     for (const t of S.transactions) {
       if (t.recurringId) {
         if (t.recurringId !== r.id || t.type === 'transfer') continue;
-        for (const o of recNearOccurrences(r, t.date)) if (o.gap <= 31) pairs.push({ r, t, o, tier: 0 });
+        // 「記帳」ボタンで付けた分は、まずその月の分とみなす（空いていなければ前後の月）
+        for (const o of recNearOccurrences(r, t.date)) if (o.sameMonth || o.gap <= 31) pairs.push({ r, t, o, tier: o.sameMonth ? 0 : 0.5 });
         continue;
       }
       for (const o of recNearOccurrences(r, t.date)) {
@@ -2359,6 +2360,12 @@ function recordedTxFor(r, ym) { return recordedMap(ym).get(r.id) || null; }
    固定費は確実に出ていくものなので、期日を過ぎたら登録額どおり払った前提で残高から引く。
    定期収入も同じく入った前提で足す（支出だけ引くと、記帳していない月のぶんだけ残高が減り続ける）。
    あとから記帳すれば、その実績に置き換わる（両方は引かない）。 */
+// それより後の回をもう記帳しているなら、前の回は「記帳もれ」ではなく済んだものとみなす
+// （請求日と記帳日のずれで1回分だけ空いて見えることがあり、それを今さら引くと残高が狂う）
+function hasLaterRecord(r, ym) {
+  for (const [key, map] of recordedAll().maps) if (key > ym && map.has(r.id)) return true;
+  return false;
+}
 // 本人が「この回は数えない」にした分
 function isRecSkipped(r, ym) { return (r.skipYms || []).includes(ym); }
 function skipAssumed(recId, ym) {
@@ -2394,7 +2401,7 @@ function assumedOccurrences(r, afterStr) {
     const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
     if (r.cycle === 'yearly' && r.month !== m) continue;
     const due = recDueDate(r, y, m);
-    if (due <= afterStr || due < from || due >= today || isRecSkipped(r, ym) || recordedTxFor(r, ym)) continue;
+    if (due <= afterStr || due < from || due >= today || isRecSkipped(r, ym) || recordedTxFor(r, ym) || hasLaterRecord(r, ym)) continue;
     const amount = recAmountFor(r, y, m);
     out.push({ r, ym, date: due, name: r.name, amount, delta: r.kind === 'income' ? amount : -amount, methodId: r.methodId });
   }
@@ -2438,7 +2445,7 @@ function unsureRecMatches() {
       const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
       if (r.cycle === 'yearly' && r.month !== m) continue;
       if (recDueDate(r, y, m) < recAssumeFrom(r) || recordedTxFor(r, ym)) continue;
-      if (isRecSkipped(r, ym)) continue;
+      if (isRecSkipped(r, ym) || hasLaterRecord(r, ym)) continue;
       const cands = S.transactions.filter(t => t.type === 'expense' && t.methodId === r.methodId && t.category === r.category &&
         !t.recurringId && !recordedAll().used.has(t.id) && !(t.notRecurringIds || []).includes(r.id) && t.date.startsWith(ym));
       if (cands.length === 1) out.push({ r, ym, tx: cands[0], expected: recAmountFor(r, y, m) });
@@ -2496,13 +2503,15 @@ function settlementCheckpoints(fromStr, count) {
   return [...new Set(dates)].sort().filter(d => d > fromStr).slice(0, count);
 }
 // startStr を起点にした「自由に使えるお金」＝ startStr 時点の残高から次の次の区切り日までの底値
-// そこから、もうカードで使ったのに引き落としが期間より先の分（cardUsedBeyond）も引いておく。
+// すでにカードで使った分の引き落としが区切り日より先なら、その引き落とし日まで期間を延ばす。
+// 先の引き落としだけを今の残高から引くと、それまでに入る給料・仕送りが無視されて引きすぎになる。
 function freeMoneyFrom(startStr, coreIds) {
-  const horizon = freeMoneyHorizon(startStr);
+  const horizon = cardUsedBeyond(freeMoneyHorizon(startStr), coreIds)
+    .reduce((d, c) => c.payDate > d ? c.payDate : d, freeMoneyHorizon(startStr));
   let run = [...coreIds].reduce((s, id) => s + balanceOf(id), 0);   // 今日の現金＋銀行合計
   let low = null, minAt = null, lowCount = 0;
   const steps = [];                                       // 残高を動かした予定（内訳の表示用）
-  for (const it of upcomingPayments(90)) {
+  for (const it of upcomingPayments(130)) {
     if (it.date > horizon) break;
     let delta = 0;
     if (it.toId) {
@@ -2519,13 +2528,11 @@ function freeMoneyFrom(startStr, coreIds) {
     if (it.date >= startStr && run < low) { low = run; minAt = it; lowCount = steps.length; }
   }
   if (low === null) { low = run; lowCount = steps.length; }   // 期間内に入出金がなければ起点残高そのまま
-  const cards = cardUsedBeyond(horizon, coreIds);
-  const cardUsed = cards.reduce((s, c) => s + c.amount, 0);
-  return { free: low - cardUsed, low, minAt, horizon, start: startStr, steps: steps.slice(0, lowCount), cards, cardUsed };
+  return { free: low, minAt, horizon, start: startStr, steps: steps.slice(0, lowCount) };
 }
 
 // カードで今日までに使ったうち、引き落としが horizon より後になる分。
-// 分割払いは「先に延ばす」ためのものなので、期間内の回だけを予定として数え、ここには入れない
+// 分割払いは何か月も続くので、期間を延ばす理由にはしない（期間内の回は予定として数える）
 function cardUsedBeyond(horizon, coreIds) {
   const out = [];
   const today = todayStr();
@@ -2557,6 +2564,7 @@ function cardUsedBeyond(horizon, coreIds) {
    直近90日の記帳から1日平均を出す（固定費として扱っている記帳は除く）。月額を自分で決めてもよい */
 const DEFAULT_LIVING_CATEGORIES = ['食費', '日用品', '交通費', '医療・健康'];
 const LIVING_MIN_DAYS = 14;
+const LIVING_MAX_ONE = 10000;   // これ以上の1回の出費（定期券や旅費など）は、ふだんの生活費とみなさない
 function livingSettings() {
   const raw = S.living || {};
   return {
@@ -2579,7 +2587,7 @@ function livingPerDay() {
     for (const t of recordedMap(ym).values()) fixed.add(t.id);
   }
   const points = new Set(S.paymentMethods.filter(m => m.type === 'point').map(m => m.id));
-  return past.filter(t => t.date >= from && categories.includes(t.category) && !t.recurringId &&
+  return past.filter(t => t.date >= from && t.amount < LIVING_MAX_ONE && categories.includes(t.category) && !t.recurringId &&
     !fixed.has(t.id) && !points.has(t.methodId)).reduce((s, t) => s + t.amount, 0) / span;
 }
 function livingCostFor(days) {
@@ -2746,7 +2754,7 @@ function scheduledCreditRecurringForBill(method, start, end) {
       if (r.cycle === 'yearly' && r.month !== m) continue;
       const due = recDueDate(r, y, m);
       if (due < start || due > end) continue;
-      if (end < todayStr() && end < recAssumeFrom(r)) continue;   // 登録前に締まった請求にはさかのぼらない
+      if (end < todayStr() && (end < recAssumeFrom(r) || hasLaterRecord(r, ym))) continue;   // 登録前に締まった請求にはさかのぼらない
       // この月の実績があれば billFor() 側で数えられるため予定分は足さない
       if (recordedTxFor(r, ym) || isRecSkipped(r, ym)) continue;
       items.push({ recurringId:r.id, name:r.name, date:due, amount:recAmountFor(r, y, m) });
@@ -2955,9 +2963,12 @@ function renderBalances() {
   if (coreIds.size) {
     const starts = [todayStr(), ...settlementCheckpoints(todayStr(), 2)];
     const labels = ['今使えるお金', `${fmtMD(starts[1])}以降に使えるお金`, `${fmtMD(starts[2])}以降に使えるお金`];
+    let firstFree = null;
     starts.forEach((start, i) => {
       const r = freeMoneyFrom(start, coreIds);
       const primary = i === 0;
+      if (primary) firstFree = r.free;
+      else if (r.free === firstFree) return;             // 同じ額なら繰り返さない
       html += `
       <div class="free-row ${primary ? '' : 'free-sub'}">
         <span class="fname">${labels[i]}<span class="free-note">${fmtMD(r.horizon)}まで${r.minAt ? `。一番きついのは ${fmtMD(r.minAt.date)}「${esc(r.minAt.name)}」の後` : ''}</span></span>
@@ -5516,6 +5527,6 @@ function init() {
 init();
 initializeCloud();
 </script>
-<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22b 固定費の二重引きを修正、定期収入も自動で反映</div>
+<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22c カード利用分の引きすぎと、過去の固定費の誤った差し引きを修正</div>
 </body>
 </html>
