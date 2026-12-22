@@ -114,11 +114,16 @@
   .mood-meter-head strong { color:#fff; font-size:11px; }
   .mood-track { height:6px; margin-top:6px; border-radius:999px; overflow:hidden; background:rgba(255,255,255,.17); }
   .mood-track span { display:block; width:0; height:100%; border-radius:inherit; background:linear-gradient(90deg,#fff3a8,#fff); box-shadow:0 0 8px rgba(255,255,255,.45); transition:width .45s ease; }
-  .future-table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; font-variant-numeric:tabular-nums; }
+  .free-living { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; margin-top:8px; padding:0 4px; font-size:13px; color:var(--muted); }
+  .free-living b { font-size:16px; color:var(--text); }
+  .free-living b.minus { color:var(--expense); }
+  .free-living small { font-size:11px; }
+  .future-table { width:100%; border-collapse:collapse; margin-top:12px; font-size:12.5px; font-variant-numeric:tabular-nums; }
   .future-table th, .future-table td { padding:8px 4px; border-top:1px solid var(--line); text-align:right; white-space:nowrap; }
   .future-table thead th { border-top:0; font-size:11px; font-weight:600; color:var(--muted); }
   .future-table th:first-child { text-align:left; }
-  .future-table td:last-child { font-weight:800; }
+  .future-table td:nth-child(4), .future-table td:last-child { font-weight:800; }
+  .future-table thead th { line-height:1.3; }
   .future-table td.minus { color:var(--expense); }
   .hero-play { margin-top:8px; color:#fff; font-size:13px; font-weight:700; line-height:1.5; position:relative; z-index:1; }
   .hero-play small { display:block; font-size:11px; font-weight:600; opacity:.85; }
@@ -2512,7 +2517,9 @@ function settlementCheckpoints(fromStr, count) {
 // すでにカードで使った分の引き落としが区切り日より先なら、その引き落とし日まで期間を延ばす。
 // 先の引き落としだけを今の残高から引くと、それまでに入る給料・仕送りが無視されて引きすぎになる。
 const FORECAST_DAYS = 170;   // 約3か月先の区切り日から、さらに2つ先の区切り日までを覆う
-function freeMoneyFrom(startStr, coreIds) {
+// perDay を渡すと、今日から毎日その額の生活費が出ていく前提で底値を出す（生活費込み）
+function freeMoneyFrom(startStr, coreIds, perDay = 0) {
+  const spent = d => perDay * Math.max(0, dateDistance(todayStr(), d));
   const horizon = cardUsedBeyond(freeMoneyHorizon(startStr), coreIds)
     .reduce((d, c) => c.payDate > d ? c.payDate : d, freeMoneyHorizon(startStr));
   let run = [...coreIds].reduce((s, id) => s + balanceOf(id), 0);   // 今日の現金＋銀行合計
@@ -2529,13 +2536,14 @@ function freeMoneyFrom(startStr, coreIds) {
     }
     // 起点より前はただ残高を進めるだけ。起点当日の支払い（今日ぶんの家賃など）は
     // まだ払っていないので、底値とその理由の対象に含める。
-    if (it.date >= startStr && low === null) { low = run; lowCount = steps.length; }   // 起点時点の残高を最初の候補に
+    if (it.date >= startStr && low === null) { low = run - spent(startStr); lowCount = steps.length; }   // 起点時点の残高を最初の候補に
     run += delta;
     if (delta) steps.push({ date: it.date, name: it.name, delta });
-    if (it.date >= startStr && run < low) { low = run; minAt = it; lowCount = steps.length; }
+    if (it.date >= startStr && run - spent(it.date) < low) { low = run - spent(it.date); minAt = it; lowCount = steps.length; }
   }
-  if (low === null) { low = run; lowCount = steps.length; }   // 期間内に入出金がなければ起点残高そのまま
-  return { free: low, minAt, horizon, start: startStr, steps: steps.slice(0, lowCount) };
+  if (low === null) { low = run - spent(startStr); lowCount = steps.length; }   // 期間内に入出金がなければ起点残高そのまま
+  if (perDay && run - spent(horizon) < low) low = run - spent(horizon);         // 期間の最後まで生活費を払い続けた時点
+  return { free: Math.round(low), minAt, horizon, start: startStr, steps: steps.slice(0, lowCount) };
 }
 
 // dateStr の入出金をすべて終えた後の、現金＋銀行の見込み残高
@@ -2988,13 +2996,16 @@ function renderBalances() {
         <span class="fval ${now.free < 0 ? 'minus' : ''}">${minusYen(now.free)}</span>
       </div>`;
     const cell = n => `<td class="${n < 0 ? 'minus' : ''}">${minusYen(n)}</td>`;
+    const perDay = livingPerDay();
+    const withLiving = perDay === null ? null : freeMoneyFrom(todayStr(), coreIds, perDay).free;
+    if (withLiving !== null) html += `<div class="free-living">生活費込みだと <b class="${withLiving < 0 ? 'minus' : ''}">${minusYen(withLiving)}</b><small>食費などに1日 約${yen(Math.round(perDay))}使う前提</small></div>`;
     html += `
       <table class="future-table">
-        <thead><tr><th>今後</th><th>支払い後の残高</th><th>使えるお金</th></tr></thead>
+        <thead><tr><th>今後</th><th>支払い後<br>の残高</th><th>使える<br>お金</th>${perDay === null ? '' : '<th>生活費<br>込み</th>'}</tr></thead>
         <tbody>${settlementCheckpoints(todayStr(), 6).map(d =>
-          `<tr><th>${fmtMD(d)}以降</th>${cell(projectedBalance(d, coreIds))}${cell(freeMoneyFrom(d, coreIds).free)}</tr>`).join('')}</tbody>
+          `<tr><th>${fmtMD(d)}以降</th>${cell(projectedBalance(d, coreIds))}${cell(freeMoneyFrom(d, coreIds).free)}${perDay === null ? '' : cell(freeMoneyFrom(d, coreIds, perDay).free)}</tr>`).join('')}</tbody>
       </table>
-      <div class="empty" style="padding:8px 0 0;font-size:11px">「使えるお金」は、その後の支払いに備える分を残した額です。登録した給料・固定費と、もうカードで使った分だけで計算しているので、これから使う分は減ります。</div>`;
+      <div class="empty" style="padding:8px 0 0;font-size:11px">「使えるお金」は、その後の支払いに備える分を残した額です。登録した給料・固定費と、もうカードで使った分で計算しています。「生活費込み」は、さらに食費などを今日から毎日使っていく分も引いた、本当に自由に使える額です。</div>`;
   }
   $('balance-list').innerHTML = html;
 }
@@ -5547,6 +5558,6 @@ function init() {
 init();
 initializeCloud();
 </script>
-<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22d 今後使えるお金を約3か月先まで表示</div>
+<div style="text-align:center;color:#9aa8a6;font-size:11px;padding:4px 0 12px">バージョン: 2026-12-22e 今後の表に生活費込みの使えるお金を追加</div>
 </body>
 </html>
